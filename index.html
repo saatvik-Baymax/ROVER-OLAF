@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rover Mission Control</title>
+<meta name="description" content="Raspberry Pi 4 rover: live video, manual driving and autonomous target following.">
+<style>
+  :root {
+    --void: #05070d;
+    --deep: #0a0f1c;
+    --panel: rgba(14, 21, 38, 0.78);
+    --panel-edge: rgba(120, 170, 255, 0.16);
+    --ink: #e6ecf7;
+    --dim: #8392ad;
+    --faint: #4a5672;
+    --cyan: #5fd4ff;
+    --cyan-soft: rgba(95, 212, 255, 0.14);
+    --amber: #ffb547;
+    --green: #4ee39a;
+    --red: #ff4d5e;
+    --mono: "JetBrains Mono", "SFMono-Regular", ui-monospace, Consolas, "Liberation Mono", monospace;
+    --sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: radial-gradient(1200px 700px at 75% -10%, #13204a 0%, transparent 60%),
+                radial-gradient(900px 600px at -10% 110%, #2a1240 0%, transparent 55%),
+                var(--void);
+    color: var(--ink); font-family: var(--sans); font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+  }
+  #stars { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; }
+  .wrap { position: relative; z-index: 1; max-width: 1280px; margin: 0 auto; padding: 18px 16px 40px; }
+
+  /* ---------- top bar ---------- */
+  header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand svg { width: 34px; height: 34px; }
+  .brand h1 { margin: 0; font-size: 17px; letter-spacing: .22em; font-weight: 700; text-transform: uppercase; }
+  .brand small { display: block; font-family: var(--mono); font-size: 11px; color: var(--dim); letter-spacing: .12em; margin-top: 2px; }
+  .hud-stats { margin-left: auto; display: flex; gap: 10px; flex-wrap: wrap; }
+  .stat { font-family: var(--mono); font-size: 11.5px; color: var(--dim); background: var(--panel);
+          border: 1px solid var(--panel-edge); border-radius: 8px; padding: 6px 10px; letter-spacing: .06em; }
+  .stat b { color: var(--ink); font-weight: 600; }
+  .pill { display: inline-flex; align-items: center; gap: 7px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); box-shadow: 0 0 0 0 transparent; }
+  .live .dot { background: var(--green); box-shadow: 0 0 10px var(--green); animation: pulse 1.6s infinite; }
+  .lost .dot { background: var(--red); box-shadow: 0 0 10px var(--red); }
+  .demo .dot { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  /* ---------- demo banner ---------- */
+  #banner { display: none; margin-bottom: 16px; padding: 14px 16px; border-radius: 12px;
+            background: linear-gradient(90deg, rgba(255,181,71,.14), rgba(255,181,71,.04));
+            border: 1px solid rgba(255,181,71,.35); line-height: 1.55; }
+  #banner.show { display: block; }
+  #banner strong { color: var(--amber); letter-spacing: .08em; font-family: var(--mono); font-size: 12px; }
+  #banner code { font-family: var(--mono); background: rgba(0,0,0,.35); padding: 1px 6px; border-radius: 4px; }
+  #banner a { color: var(--cyan); }
+
+  /* ---------- layout ---------- */
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+  @media (max-width: 960px) {
+    .grid { display: flex; flex-direction: column; align-items: stretch; }
+    .grid > section, .grid > aside { display: contents; }
+    .panel + .panel { margin-top: 0; }
+    .p-video { order: 1; } .p-mode { order: 2; } .p-drive { order: 3; } .p-target { order: 4; } .p-tele { order: 5; }
+  }
+  .panel { background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 14px;
+           padding: 16px; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  .panel + .panel { margin-top: 16px; }
+  .label { font-family: var(--mono); font-size: 11px; letter-spacing: .18em; text-transform: uppercase;
+           color: var(--dim); margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
+  .label span { color: var(--faint); letter-spacing: .08em; }
+
+  /* ---------- video ---------- */
+  .feed { position: relative; aspect-ratio: 4 / 3; border-radius: 10px; overflow: hidden;
+          background: #000; border: 1px solid rgba(95,212,255,.22); }
+  .feed img#video, .feed canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .feed img#video { object-fit: cover; }
+  .feed .corner { position: absolute; width: 22px; height: 22px; border-color: var(--cyan); border-style: solid; opacity: .7; }
+  .feed .tl { top: 10px; left: 10px; border-width: 2px 0 0 2px; }
+  .feed .tr { top: 10px; right: 10px; border-width: 2px 2px 0 0; }
+  .feed .bl { bottom: 10px; left: 10px; border-width: 0 0 2px 2px; }
+  .feed .br { bottom: 10px; right: 10px; border-width: 0 2px 2px 0; }
+  .feed .tag { position: absolute; top: 14px; left: 42px; font-family: var(--mono); font-size: 11px;
+               letter-spacing: .14em; color: var(--cyan); text-shadow: 0 0 6px rgba(0,0,0,.9); }
+  .feed .rec { position: absolute; top: 14px; right: 42px; font-family: var(--mono); font-size: 11px;
+               letter-spacing: .14em; color: var(--red); text-shadow: 0 0 6px rgba(0,0,0,.9); }
+  #nosignal { position: absolute; inset: 0; display: none; place-items: center; text-align: center;
+              font-family: var(--mono); color: var(--dim); letter-spacing: .2em; font-size: 12px;
+              background: repeating-linear-gradient(0deg, rgba(255,255,255,.025) 0 2px, transparent 2px 4px); }
+  #nosignal.show { display: grid; }
+  #mask { position: absolute; right: 12px; bottom: 12px; width: 30%; border: 1px solid var(--cyan);
+          border-radius: 6px; display: none; background: #000; }
+  #mask.show { display: block; }
+  .readout { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
+  .mode-badge { font-family: var(--mono); font-weight: 700; letter-spacing: .16em; font-size: 12px;
+                padding: 7px 12px; border-radius: 8px; border: 1px solid var(--panel-edge); }
+  .mode-badge.manual { color: var(--cyan); background: var(--cyan-soft); }
+  .mode-badge.follow { color: var(--amber); background: rgba(255,181,71,.14); border-color: rgba(255,181,71,.4); }
+  #note { font-family: var(--mono); font-size: 12.5px; color: var(--ink); letter-spacing: .04em; }
+
+  /* ---------- controls ---------- */
+  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  .btn { background: rgba(255,255,255,.04); border: 1px solid var(--panel-edge); border-radius: 10px;
+         padding: 12px 10px; font-family: var(--mono); font-size: 12px; letter-spacing: .12em; text-transform: uppercase;
+         transition: background .15s, border-color .15s, transform .05s; }
+  .btn:hover { border-color: rgba(95,212,255,.45); }
+  .btn:active { transform: translateY(1px); }
+  .btn.on { background: var(--cyan-soft); border-color: var(--cyan); color: var(--cyan); }
+  .btn.amber.on { background: rgba(255,181,71,.16); border-color: var(--amber); color: var(--amber); }
+  .btn.wide { width: 100%; }
+  #stop { margin-top: 8px; width: 100%; padding: 14px; border-radius: 10px; border: 1px solid #ff6b78;
+          background: linear-gradient(180deg, #e0303f, #a51826); color: #fff; font-family: var(--mono);
+          font-weight: 700; letter-spacing: .3em; font-size: 14px; box-shadow: 0 0 24px rgba(255,77,94,.25); }
+  .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 64px);
+         gap: 8px; justify-content: center; margin: 4px 0 14px; }
+  .pad button { background: rgba(255,255,255,.04); border: 1px solid var(--panel-edge); border-radius: 12px;
+                font-size: 20px; color: var(--ink); touch-action: none; user-select: none; -webkit-user-select: none; }
+  .pad button.on { background: var(--cyan-soft); border-color: var(--cyan); color: var(--cyan);
+                   box-shadow: 0 0 16px rgba(95,212,255,.25); }
+  .pad .hub { display: grid; place-items: center; font-family: var(--mono); font-size: 10px; color: var(--faint);
+              letter-spacing: .12em; border: 1px dashed var(--panel-edge); border-radius: 12px; }
+  .slider { margin-top: 10px; }
+  .slider .row { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 11.5px;
+                 color: var(--dim); letter-spacing: .06em; margin-bottom: 6px; }
+  .slider .row b { color: var(--ink); font-weight: 600; }
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; border-radius: 4px;
+                      background: rgba(255,255,255,.12); outline: none; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%;
+                      background: var(--cyan); box-shadow: 0 0 10px rgba(95,212,255,.6); cursor: pointer; }
+  input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--cyan); cursor: pointer; }
+  .keys { font-size: 11.5px; color: var(--dim); margin-top: 12px; line-height: 1.7; }
+  kbd { font-family: var(--mono); font-size: 10.5px; background: rgba(255,255,255,.07); border: 1px solid var(--panel-edge);
+        border-radius: 4px; padding: 1px 5px; color: var(--ink); }
+
+  /* ---------- target ---------- */
+  .lock { font-family: var(--mono); font-weight: 700; letter-spacing: .14em; font-size: 13px; }
+  .lock.yes { color: var(--green); }
+  .lock.no { color: var(--faint); }
+  .lock.done { color: var(--amber); }
+  .meter { margin-top: 12px; }
+  .meter .row { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 11px; color: var(--dim); margin-bottom: 6px; letter-spacing: .06em; }
+  .bar { position: relative; height: 8px; border-radius: 6px; background: rgba(255,255,255,.08); overflow: hidden; }
+  .bar .fill { position: absolute; top: 0; bottom: 0; left: 0; background: linear-gradient(90deg, var(--cyan), #9ee8ff); border-radius: 6px; width: 0; transition: width .15s; }
+  .bar .stopline { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--amber); box-shadow: 0 0 6px var(--amber); }
+  .bar.offset .mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--faint); }
+  .bar.offset .knob { position: absolute; top: 0; bottom: 0; width: 14px; margin-left: -7px; border-radius: 6px; background: var(--cyan); left: 50%; transition: left .15s; }
+  .toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+
+  /* ---------- telemetry ---------- */
+  .wheels { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .wheel { text-align: center; }
+  .wheel .track { position: relative; height: 90px; width: 26px; margin: 0 auto 8px; border-radius: 6px; background: rgba(255,255,255,.06); overflow: hidden; }
+  .wheel .track::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--faint); }
+  .wheel .lvl { position: absolute; left: 0; right: 0; background: var(--cyan); transition: all .15s; }
+  .wheel .lvl.rev { background: var(--amber); }
+  .wheel small { font-family: var(--mono); color: var(--dim); font-size: 11px; letter-spacing: .1em; }
+  .wheel b { display: block; font-family: var(--mono); font-size: 13px; margin-top: 2px; }
+
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px); opacity: 0;
+           background: #0e1628; border: 1px solid var(--cyan); color: var(--ink); padding: 10px 16px; border-radius: 10px;
+           font-family: var(--mono); font-size: 12.5px; z-index: 10; transition: all .25s; max-width: calc(100% - 32px); }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  footer { margin-top: 22px; text-align: center; font-family: var(--mono); font-size: 11px; color: var(--faint); letter-spacing: .1em; }
+  footer a { color: var(--dim); }
+  @media (prefers-reduced-motion: reduce) { .live .dot { animation: none; } }
+</style>
+</head>
+<body>
+<canvas id="stars"></canvas>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 40 40" fill="none" aria-hidden="true">
+        <circle cx="20" cy="20" r="18" stroke="#5fd4ff" stroke-opacity=".35"/>
+        <ellipse cx="20" cy="20" rx="18" ry="6" transform="rotate(-25 20 20)" stroke="#ffb547" stroke-opacity=".7"/>
+        <rect x="12" y="15" width="16" height="8" rx="2" fill="#5fd4ff"/>
+        <circle cx="14.5" cy="25.5" r="2.5" fill="#e6ecf7"/><circle cx="25.5" cy="25.5" r="2.5" fill="#e6ecf7"/>
+        <rect x="24" y="11" width="2" height="4" fill="#5fd4ff"/>
+      </svg>
+      <div><h1>Rover Mission Control</h1><small>RPi 4 · Pi Camera · 4WD · Gamepad</small></div>
+    </div>
+    <div class="hud-stats">
+      <div class="stat pill" id="link"><span class="dot"></span><b id="linkText">CONNECTING</b></div>
+      <div class="stat">MET <b id="met">00:00:00</b></div>
+      <div class="stat">VISION <b id="fps">--</b> FPS</div>
+      <div class="stat" id="padStat" title="Gamepad">PAD <b id="pad">--</b></div>
+      <div class="stat">PING <b id="ping">--</b> ms</div>
+    </div>
+  </header>
+
+  <div id="banner">
+    <strong>OFFLINE DEMO</strong><br>
+    This page only controls the rover when it is opened <em>from the rover itself</em>. Browsers block a hosted (https) page
+    from talking to a device on your local network.<br>
+    To drive: connect to the <code>Rover</code> Wi-Fi and open <a id="liveLink" href="http://10.42.0.1:8000">http://10.42.0.1:8000</a>.
+    What you see here is simulated.
+  </div>
+
+  <div class="grid">
+    <section>
+      <div class="panel p-video">
+        <p class="label">Forward camera <span id="res">640 × 480</span></p>
+        <div class="feed">
+          <img id="video" alt="Rover camera">
+          <canvas id="overlay"></canvas>
+          <div id="nosignal"><div>NO SIGNAL<br><br><span style="color:var(--faint)">SIMULATED TARGET</span></div></div>
+          <img id="mask" alt="What the rover sees as target colour">
+          <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+          <div class="tag">CAM-01 · FWD</div>
+          <div class="rec" id="rec">● LIVE</div>
+        </div>
+        <div class="readout">
+          <span class="mode-badge manual" id="modeBadge">MANUAL</span>
+          <span id="note">Waiting for rover…</span>
+        </div>
+      </div>
+
+      <div class="panel p-target">
+        <p class="label">Target tracking <span>red card</span></p>
+        <div class="lock no" id="lock">NO TARGET</div>
+        <div class="meter">
+          <div class="row"><span>OFFSET</span><span id="offTxt">--</span></div>
+          <div class="bar offset"><i class="mid"></i><i class="knob" id="offKnob"></i></div>
+        </div>
+        <div class="meter">
+          <div class="row"><span>APPARENT SIZE (CLOSENESS)</span><span id="sizeTxt">--</span></div>
+          <div class="bar"><i class="fill" id="sizeFill"></i><i class="stopline" id="stopLine"></i></div>
+        </div>
+        <div class="slider">
+          <div class="row"><span>STOP WHEN CARD FILLS</span><b><span id="stopV">45</span>%</b></div>
+          <input id="stopSize" type="range" min="15" max="90" value="45">
+        </div>
+        <div class="toggles">
+          <button class="btn" id="learn">Learn colour</button>
+          <button class="btn" id="maskBtn">Show mask</button>
+          <button class="btn wide" id="searchBtn" style="grid-column: span 2">Search when lost: off</button>
+        </div>
+        <p class="keys">Hold the card in the middle of the picture, about 30 cm away, then press <b>Learn colour</b>.
+          Do this once wherever you set up, because lighting changes the colour.</p>
+      </div>
+    </section>
+
+    <aside>
+      <div class="panel p-mode">
+        <p class="label">Mode</p>
+        <div class="modes">
+          <button class="btn on" id="manualBtn">Manual</button>
+          <button class="btn amber" id="followBtn">Follow target</button>
+        </div>
+        <button id="stop">STOP</button>
+      </div>
+
+      <div class="panel p-drive">
+        <p class="label">Drive <span>hold to move</span></p>
+        <div class="pad">
+          <span></span><button data-k="f" aria-label="Forward">▲</button><span></span>
+          <button data-k="l" aria-label="Left">◀</button><div class="hub">WASD</div><button data-k="r" aria-label="Right">▶</button>
+          <span></span><button data-k="b" aria-label="Back">▼</button><span></span>
+        </div>
+        <div class="slider">
+          <div class="row"><span>SPEED</span><b><span id="spV">60</span>%</b></div>
+          <input id="speed" type="range" min="30" max="100" value="60">
+        </div>
+        <div class="slider">
+          <div class="row"><span>TURN POWER</span><b><span id="tnV">70</span>%</b></div>
+          <input id="turn" type="range" min="30" max="100" value="70">
+        </div>
+        <p class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / arrows drive · <kbd>F</kbd> follow · <kbd>Space</kbd> stop.
+          Speed and turn power are also used by follow mode and the gamepad.</p>
+        <p class="keys"><b style="color:var(--ink)">Gamepad:</b> left stick or D-pad drive · <kbd>START</kbd> follow ·
+          <kbd>B</kbd> stop · <kbd>LB</kbd>/<kbd>RB</kbd> speed −/+ · <kbd>Y</kbd> learn colour</p>
+      </div>
+
+      <div class="panel p-tele">
+        <p class="label">Telemetry</p>
+        <div class="wheels">
+          <div class="wheel"><div class="track"><i class="lvl" id="lvlL"></i></div><small>LEFT</small><b id="valL">0%</b></div>
+          <div class="wheel"><div class="track"><i class="lvl" id="lvlR"></i></div><small>RIGHT</small><b id="valR">0%</b></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <footer>Raspberry Pi 4 rover · OpenCV colour tracking · Flask · <a href="https://github.com/" id="repo">source on GitHub</a></footer>
+</div>
+<div id="toast"></div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const ui = {
+    link: $('link'), linkText: $('linkText'), fps: $('fps'), ping: $('ping'), met: $('met'),
+    video: $('video'), overlay: $('overlay'), nosignal: $('nosignal'), mask: $('mask'), rec: $('rec'),
+    modeBadge: $('modeBadge'), note: $('note'), lock: $('lock'), offTxt: $('offTxt'), offKnob: $('offKnob'),
+    sizeTxt: $('sizeTxt'), sizeFill: $('sizeFill'), stopLine: $('stopLine'),
+    stopSize: $('stopSize'), stopV: $('stopV'), speed: $('speed'), spV: $('spV'), turn: $('turn'), tnV: $('tnV'),
+    manualBtn: $('manualBtn'), followBtn: $('followBtn'), stop: $('stop'), learn: $('learn'),
+    maskBtn: $('maskBtn'), searchBtn: $('searchBtn'), lvlL: $('lvlL'), lvlR: $('lvlR'), valL: $('valL'), valR: $('valR'),
+  };
+
+  /* ---------------- starfield ---------------- */
+  const sc = $('stars'), sx = sc.getContext('2d');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let stars = [];
+  function sizeStars() {
+    const d = devicePixelRatio || 1;
+    sc.width = innerWidth * d; sc.height = innerHeight * d;
+    sx.setTransform(d, 0, 0, d, 0, 0);
+    const n = Math.round(innerWidth * innerHeight / 3500);
+    stars = Array.from({length: n}, () => ({
+      x: Math.random() * innerWidth, y: Math.random() * innerHeight,
+      r: Math.random() * 1.2 + .2, s: Math.random() * .25 + .03, t: Math.random() * 6.28,
+    }));
+  }
+  function drawStars() {
+    sx.clearRect(0, 0, innerWidth, innerHeight);
+    for (const st of stars) {
+      if (!calm) { st.x -= st.s; st.t += .02; if (st.x < 0) st.x = innerWidth; }
+      const a = .35 + .45 * (0.5 + 0.5 * Math.sin(st.t));
+      sx.fillStyle = `rgba(220,232,255,${a})`;
+      sx.beginPath(); sx.arc(st.x, st.y, st.r, 0, 6.283); sx.fill();
+    }
+    requestAnimationFrame(drawStars);
+  }
+  addEventListener('resize', sizeStars); sizeStars(); drawStars();
+
+  /* ---------------- helpers ---------------- */
+  const t0 = Date.now();
+  setInterval(() => {
+    const s = Math.floor((Date.now() - t0) / 1000);
+    ui.met.textContent = [s / 3600, s / 60 % 60, s % 60].map(v => String(Math.floor(v)).padStart(2, '0')).join(':');
+  }, 1000);
+  let toastTimer;
+  function toast(msg) {
+    const el = $('toast'); el.textContent = msg; el.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+  }
+  function setLink(kind, text) { ui.link.className = 'stat pill ' + kind; ui.linkText.textContent = text; }
+
+  let LIVE = false, DEMO = false, state = null;
+  async function api(path) {
+    if (DEMO) return demoApi(path);
+    const r = await fetch(path, {cache: 'no-store'});
+    if (!r.ok) throw new Error(r.status);
+    return r.json();
+  }
+
+  /* ---------------- render state ---------------- */
+  function render(s) {
+    state = s;
+    const follow = s.mode === 'follow';
+    ui.modeBadge.textContent = follow ? 'FOLLOW TARGET' : 'MANUAL';
+    ui.modeBadge.className = 'mode-badge ' + (follow ? 'follow' : 'manual');
+    ui.manualBtn.classList.toggle('on', !follow);
+    ui.followBtn.classList.toggle('on', follow);
+    ui.note.textContent = s.note;
+    ui.fps.textContent = s.fps ? s.fps.toFixed(0) : '--';
+    $('pad').textContent = s.gamepad ? 'ON' : 'OFF';
+    $('pad').style.color = s.gamepad ? 'var(--green)' : '';
+    $('padStat').title = s.gamepad ? 'Gamepad: ' + s.gamepad : 'No gamepad connected';
+
+    const t = s.target, stopAt = s.settings.stop_size;
+    ui.stopLine.style.left = (stopAt * 100) + '%';
+    if (t) {
+      const size = t.size ?? Math.max(t.w, t.h), err = t.err ?? (t.x + t.w / 2 - .5);
+      const done = s.arrived;
+      ui.lock.textContent = done ? 'TARGET REACHED' : 'TARGET LOCKED';
+      ui.lock.className = 'lock ' + (done ? 'done' : 'yes');
+      ui.offTxt.textContent = (err > 0 ? 'R ' : err < 0 ? 'L ' : '') + Math.abs(err * 200).toFixed(0) + '%';
+      ui.offKnob.style.left = (50 + err * 100) + '%';
+      ui.sizeTxt.textContent = (size * 100).toFixed(0) + '% / stop ' + (stopAt * 100).toFixed(0) + '%';
+      ui.sizeFill.style.width = Math.min(100, size * 100) + '%';
+    } else {
+      ui.lock.textContent = 'NO TARGET'; ui.lock.className = 'lock no';
+      ui.offTxt.textContent = '--'; ui.offKnob.style.left = '50%';
+      ui.sizeTxt.textContent = '--'; ui.sizeFill.style.width = '0';
+    }
+    wheel(ui.lvlL, ui.valL, s.l); wheel(ui.lvlR, ui.valR, s.r);
+    if (!slidersTouched) {
+      ui.stopSize.value = Math.round(stopAt * 100); ui.speed.value = Math.round(s.settings.speed * 100);
+      ui.turn.value = Math.round(s.settings.turn * 100); showSliders();
+    }
+    ui.searchBtn.textContent = 'Search when lost: ' + (s.settings.search ? 'on' : 'off');
+    ui.searchBtn.classList.toggle('on', !!s.settings.search);
+    drawOverlay(t, s.arrived, stopAt);
+  }
+  function wheel(lvl, val, v) {
+    const h = Math.abs(v) * 50;
+    lvl.style.height = h + '%';
+    lvl.style.top = v >= 0 ? (50 - h) + '%' : '50%';
+    lvl.classList.toggle('rev', v < 0);
+    val.textContent = Math.round(v * 100) + '%';
+  }
+
+  /* ---------------- overlay ---------------- */
+  const ox = ui.overlay.getContext('2d');
+  function drawOverlay(t, arrived, stopAt) {
+    const c = ui.overlay, d = devicePixelRatio || 1;
+    const W = c.clientWidth, H = c.clientHeight;
+    if (c.width !== W * d) { c.width = W * d; c.height = H * d; }
+    ox.setTransform(d, 0, 0, d, 0, 0); ox.clearRect(0, 0, W, H);
+    // centre reticle
+    ox.strokeStyle = 'rgba(95,212,255,.55)'; ox.lineWidth = 1;
+    ox.beginPath(); ox.moveTo(W / 2 - 14, H / 2); ox.lineTo(W / 2 - 4, H / 2); ox.moveTo(W / 2 + 4, H / 2); ox.lineTo(W / 2 + 14, H / 2);
+    ox.moveTo(W / 2, H / 2 - 14); ox.lineTo(W / 2, H / 2 - 4); ox.moveTo(W / 2, H / 2 + 4); ox.lineTo(W / 2, H / 2 + 14); ox.stroke();
+    // steering band (target inside it = drive straight)
+    ox.strokeStyle = 'rgba(95,212,255,.18)'; ox.setLineDash([4, 6]);
+    ox.beginPath(); ox.moveTo(W * .28, 0); ox.lineTo(W * .28, H); ox.moveTo(W * .72, 0); ox.lineTo(W * .72, H); ox.stroke();
+    ox.setLineDash([]);
+    if (!t) return;
+    const x = t.x * W, y = t.y * H, w = t.w * W, h = t.h * H, k = Math.min(w, h) * .25;
+    const col = arrived ? '#ffb547' : '#4ee39a';
+    ox.strokeStyle = col; ox.lineWidth = 2; ox.shadowColor = col; ox.shadowBlur = 8;
+    ox.beginPath();
+    [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]].forEach(([px, py, dx, dy]) => {
+      ox.moveTo(px + dx * k, py); ox.lineTo(px, py); ox.lineTo(px, py + dy * k);
+    });
+    ox.stroke(); ox.shadowBlur = 0;
+    const cx = x + w / 2, cy = y + h / 2;
+    ox.fillStyle = col; ox.beginPath(); ox.arc(cx, cy, 3, 0, 6.283); ox.fill();
+    ox.strokeStyle = 'rgba(78,227,154,.45)'; ox.lineWidth = 1;
+    ox.beginPath(); ox.moveTo(W / 2, H / 2); ox.lineTo(cx, cy); ox.stroke();
+    ox.font = '600 11px ' + getComputedStyle(document.body).getPropertyValue('--mono');
+    const label = (arrived ? 'REACHED ' : 'LOCK ') + Math.round(Math.max(t.w, t.h) * 100) + '%';
+    const ty = y > 22 ? y - 8 : y + h + 16;
+    ox.fillStyle = 'rgba(5,7,13,.75)'; ox.fillRect(x - 1, ty - 12, ox.measureText(label).width + 10, 16);
+    ox.fillStyle = col; ox.fillText(label, x + 4, ty);
+  }
+
+  /* ---------------- connection ---------------- */
+  let fails = 0;
+  async function poll() {
+    const start = performance.now();
+    try {
+      const s = await api('/status');
+      ui.ping.textContent = DEMO ? '--' : Math.round(performance.now() - start);
+      fails = 0;
+      if (!DEMO) setLink('live', 'LIVE');
+      render(s);
+    } catch (e) {
+      if (++fails >= 3) { setLink('lost', 'LINK LOST'); ui.note.textContent = 'No reply from the rover'; }
+    }
+  }
+
+  async function start() {
+    const hosted = location.protocol === 'https:' || location.protocol === 'file:';
+    if (!hosted) {
+      try {
+        const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 2500);
+        const r = await fetch('/status', {cache: 'no-store', signal: ctl.signal}); clearTimeout(tm);
+        if (r.ok) { LIVE = true; }
+      } catch (e) { /* not on the rover */ }
+    }
+    if (LIVE) {
+      ui.video.src = '/stream.mjpg';
+      setLink('live', 'LIVE');
+    } else {
+      DEMO = true;
+      $('banner').classList.add('show');
+      ui.nosignal.classList.add('show');
+      ui.video.style.display = 'none';
+      ui.rec.textContent = '● SIM';
+      setLink('demo', 'DEMO');
+    }
+    poll(); setInterval(poll, 200);
+  }
+
+  /* ---------------- driving ---------------- */
+  const held = {f: 0, b: 0, l: 0, r: 0};
+  function wheels() {
+    const t = held.f - held.b, s = held.r - held.l;
+    const sp = ui.speed.value / 100, tp = ui.turn.value / 100;
+    if (!t && !s) return [0, 0];
+    if (!t) return [s * tp, -s * tp];
+    const l = t + s * .6, r = t - s * .6, m = Math.max(1, Math.abs(l), Math.abs(r));
+    return [l / m * sp, r / m * sp];
+  }
+  let wasMoving = false;
+  setInterval(() => {
+    const [l, r] = wheels(), moving = l || r;
+    if (!moving && !wasMoving) return;
+    wasMoving = !!moving;
+    api(`/drive?l=${l.toFixed(2)}&r=${r.toFixed(2)}`).catch(() => {});
+  }, 100);
+  function refreshPad() {
+    document.querySelectorAll('.pad button[data-k]').forEach(b => b.classList.toggle('on', !!held[b.dataset.k]));
+  }
+  function stopAll() {
+    for (const k in held) held[k] = 0; refreshPad();
+    api('/stop').then(() => toast('All stop')).catch(() => {});
+  }
+  document.querySelectorAll('.pad button[data-k]').forEach(b => {
+    const k = b.dataset.k;
+    b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); held[k] = 1; refreshPad(); });
+    const up = () => { held[k] = 0; refreshPad(); };
+    b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+  });
+  const keymap = {w: 'f', arrowup: 'f', s: 'b', arrowdown: 'b', a: 'l', arrowleft: 'l', d: 'r', arrowright: 'r'};
+  addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT') return;
+    const key = e.key.toLowerCase();
+    if (key === ' ') { e.preventDefault(); stopAll(); return; }
+    if (key === 'f' && !e.repeat) { toggleFollow(); return; }
+    if (keymap[key]) { e.preventDefault(); held[keymap[key]] = 1; refreshPad(); }
+  });
+  addEventListener('keyup', e => { const k = keymap[e.key.toLowerCase()]; if (k) { held[k] = 0; refreshPad(); } });
+  addEventListener('blur', () => { if (held.f || held.b || held.l || held.r) stopAll(); });
+
+  /* ---------------- buttons & sliders ---------------- */
+  ui.stop.onclick = stopAll;
+  ui.manualBtn.onclick = () => api('/follow?on=0').catch(() => {});
+  ui.followBtn.onclick = toggleFollow;
+  function toggleFollow() {
+    const on = !(state && state.mode === 'follow');
+    api('/follow?on=' + (on ? 1 : 0)).then(() => toast(on ? 'Follow mode: tracking the red card' : 'Follow off')).catch(() => {});
+  }
+  ui.learn.onclick = async () => {
+    try {
+      const r = await api('/learn');
+      toast(r.ok ? `Colour learned (hue ${r.colour.hue}, ±${r.colour.hue_width})` : r.error);
+    } catch (e) { toast('Could not reach the rover'); }
+  };
+  let maskTimer = null;
+  ui.maskBtn.onclick = () => {
+    const on = !ui.mask.classList.contains('show');
+    ui.mask.classList.toggle('show', on); ui.maskBtn.classList.toggle('on', on);
+    clearInterval(maskTimer);
+    if (on && LIVE) { const f = () => { ui.mask.src = '/mask.jpg?t=' + Date.now(); }; f(); maskTimer = setInterval(f, 400); }
+    if (on && DEMO) toast('Mask view needs the live rover');
+  };
+  ui.searchBtn.onclick = () => {
+    const on = !(state && state.settings.search);
+    api('/settings?search=' + (on ? 1 : 0)).catch(() => {});
+  };
+  let slidersTouched = false, sendTimer;
+  function showSliders() { ui.stopV.textContent = ui.stopSize.value; ui.spV.textContent = ui.speed.value; ui.tnV.textContent = ui.turn.value; }
+  [ui.stopSize, ui.speed, ui.turn].forEach(el => el.addEventListener('input', () => {
+    slidersTouched = true; showSliders();
+    clearTimeout(sendTimer);
+    sendTimer = setTimeout(() => {
+      api(`/settings?stop_size=${ui.stopSize.value / 100}&speed=${ui.speed.value / 100}&turn=${ui.turn.value / 100}`)
+        .catch(() => {}).finally(() => { slidersTouched = false; });
+    }, 250);
+  }));
+
+  /* ---------------- demo simulation (when not on the rover) ---------------- */
+  const sim = {mode: 'manual', note: 'Simulation', l: 0, r: 0, arrived: false, fps: 15,
+               settings: {stop_size: .45, speed: .6, turn: .7, search: false},
+               tx: .25, size: .12, heading: 0, manualUntil: 0};
+  function simStep() {
+    const s = sim, now = Date.now();
+    if (s.mode === 'manual' && now > s.manualUntil) { s.l = s.r = 0; }
+    if (s.mode === 'follow') {
+      const err = s.tx - .5;
+      if (s.size >= s.settings.stop_size) { s.arrived = true; s.l = s.r = 0; s.note = 'Arrived at target'; }
+      else if (Math.abs(err) > .22) { const t = Math.max(.45, s.settings.turn * .8) * Math.sign(err); s.l = t; s.r = -t; s.note = 'Turning to target'; }
+      else { const f = Math.max(.4, s.settings.speed); s.l = f * (1 + 1.6 * err); s.r = f * (1 - 1.6 * err); s.note = 'Approaching target'; }
+    }
+    // the world reacts to the wheels: turning moves the card sideways, driving makes it bigger
+    s.tx -= (s.l - s.r) * .012;
+    s.size += ((s.l + s.r) / 2) * .004;
+    if (s.mode === 'manual' && !s.l && !s.r) {             // idle drift so the demo looks alive
+      s.heading += .01; s.tx = .5 + .3 * Math.sin(s.heading); s.size = .2 + .06 * Math.sin(s.heading * .7); s.arrived = false;
+      s.note = 'Simulation: press Follow target';
+    }
+    s.tx = Math.min(.9, Math.max(.1, s.tx)); s.size = Math.min(.85, Math.max(.08, s.size));
+    if (s.arrived && s.mode === 'follow') { setTimeout(() => { s.size = .12; s.tx = Math.random() < .5 ? .2 : .8; s.arrived = false; }, 2500); s.mode = 'manual'; s.note = 'Arrived at target (demo resets)'; }
+  }
+  setInterval(() => { if (DEMO) simStep(); }, 100);
+  function demoApi(path) {
+    const s = sim, q = new URLSearchParams(path.split('?')[1] || '');
+    if (path.startsWith('/drive')) { s.mode = 'manual'; s.l = +q.get('l'); s.r = +q.get('r'); s.manualUntil = Date.now() + 500; s.note = 'Manual drive'; }
+    else if (path.startsWith('/stop')) { s.mode = 'manual'; s.l = s.r = 0; s.note = 'Stopped'; }
+    else if (path.startsWith('/follow')) { s.mode = q.get('on') === '1' ? 'follow' : 'manual'; s.arrived = false; if (s.mode === 'manual') { s.l = s.r = 0; } }
+    else if (path.startsWith('/settings')) {
+      for (const k of ['stop_size', 'speed', 'turn']) if (q.has(k)) s.settings[k] = +q.get(k);
+      if (q.has('search')) s.settings.search = q.get('search') === '1';
+    }
+    else if (path.startsWith('/learn')) return Promise.resolve({ok: false, error: 'Learn colour needs the live rover'});
+    const w = s.size * .75;
+    return Promise.resolve({
+      mode: s.mode, note: s.note, l: s.l, r: s.r, arrived: s.arrived, fps: s.fps, settings: {...s.settings},
+      target: {x: s.tx - w / 2, y: .5 - s.size / 2, w, h: s.size, size: s.size, err: s.tx - .5},
+    });
+  }
+
+  start();
+})();
+</script>
+</body>
+</html>

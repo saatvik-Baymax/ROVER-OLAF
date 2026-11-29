@@ -1,0 +1,13 @@
+[Unit]
+Description=Rover mission control (camera, driving, follow mode)
+After=network.target
+
+[Service]
+User=saatvik
+WorkingDirectory=/home/saatvik/rover
+ExecStart=/usr/bin/python3 /home/saatvik/rover/rover.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
